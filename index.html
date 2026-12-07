@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Target Blaster</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #07111f;
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: none;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const TAU = Math.PI * 2;
+  const reloadSpeedStep = 1.45;
+
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+
+  const state = {
+    score: 0,
+    best: Number(localStorage.getItem('target-blaster-best') || 0),
+    ammo: 12,
+    magSize: 12,
+    reloading: false,
+    reloadStart: 0,
+    reloadTime: 1100,
+    nextSpawn: 0,
+    spawned: 0,
+    fired: 0,
+    hits: 0,
+    misses: 0,
+    maxMisses: 3,
+    reloads: 0,
+    maxReloads: 3,
+    endReason: '',
+    gameOver: false,
+    startTime: performance.now(),
+    flashUntil: 0,
+    shake: 0
+  };
+
+  const pointer = { x: innerWidth / 2, y: innerHeight / 2 };
+  const targets = [];
+  const particles = [];
+  const tracers = [];
+  const texts = [];
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function rand(min, max) {
+    return min + Math.random() * (max - min);
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function targetType() {
+    const roll = Math.random();
+    if (roll < 0.12) return { r: rand(15, 20), points: 5, color: '#ffd166', speed: 1.25, label: 'gold' };
+    if (roll < 0.32) return { r: rand(24, 31), points: 3, color: '#7bdff2', speed: 1.45, label: 'fast' };
+    return { r: rand(20, 29), points: 1, color: '#ff5d73', speed: 1, label: 'target' };
+  }
+
+  function spawnTarget(now) {
+    const type = targetType();
+    const margin = type.r + 24;
+    const side = Math.floor(rand(0, 4));
+    let x = rand(margin, width - margin);
+    let y = rand(margin, height - margin);
+
+    if (side === 0) { y = margin; }
+    if (side === 1) { y = height - margin; }
+    if (side === 2) { x = margin; }
+    if (side === 3) { x = width - margin; }
+
+    const angle = rand(0, TAU);
+    const speed = (26 + state.spawned * 1.1 + rand(0, 35)) * type.speed * Math.pow(reloadSpeedStep, state.reloads);
+
+    targets.push({
+      x,
+      y,
+      r: type.r,
+      points: type.points,
+      color: type.color,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      born: now,
+      pulse: rand(0, TAU)
+    });
+
+    state.spawned += 1;
+  }
+
+  function ensureTargets(now) {
+    const cap = Math.min(9, 4 + Math.floor(state.score / 250));
+    const interval = Math.max(360, 950 - state.score * 0.65 - state.spawned * 2);
+
+    if (now >= state.nextSpawn && targets.length < cap) {
+      spawnTarget(now);
+      state.nextSpawn = now + interval * rand(0.75, 1.25);
+    }
+  }
+
+  function moveTargets(dt) {
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const t = targets[i];
+      t.x += t.vx * dt;
+      t.y += t.vy * dt;
+      t.pulse += dt * 6;
+
+      if (t.x < -t.r) t.x = width + t.r;
+      if (t.x > width + t.r) t.x = -t.r;
+      if (t.y < -t.r) t.y = height + t.r;
+      if (t.y > height + t.r) t.y = -t.r;
+
+      if (performance.now() - t.born > 9000) {
+        targets.splice(i, 1);
+      }
+    }
+  }
+
+  function boostTargets(factor) {
+    for (const t of targets) {
+      t.vx *= factor;
+      t.vy *= factor;
+    }
+  }
+
+  function getAudio() {
+    if (!audio.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audio.ctx = new AC();
+    }
+    if (audio.ctx && audio.ctx.state === 'suspended') audio.ctx.resume();
+    return audio.ctx;
+  }
+  const audio = { ctx: null };
+
+  function tone(freq, duration, type = 'square', volume = 0.04, slideTo = null) {
+    const ac = getAudio();
+    if (!ac) return;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    const now = ac.currentTime;
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain).connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + duration);
+  }
+
+  function burst(x, y, color, count = 14, speed = 220) {
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, TAU);
+      const v = rand(speed * 0.25, speed);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        life: rand(280, 620),
+        maxLife: 620,
+        color,
+        size: rand(1.5, 4)
+      });
+    }
+  }
+
+  function gunPose() {
+    const gx = width / 2;
+    const gy = height - 76;
+    const angle = Math.atan2(pointer.y - gy, pointer.x - gx);
+    const barrel = 58;
+    return {
+      x: gx,
+      y: gy,
+      angle,
+      tipX: gx + Math.cos(angle) * barrel,
+      tipY: gy + Math.sin(angle) * barrel
+    };
+  }
+
+  function reload() {
+    if (state.gameOver || state.reloading || state.ammo === state.magSize) return;
+    state.reloading = true;
+    state.reloadStart = performance.now();
+    tone(220, 0.12, 'triangle', 0.05, 120);
+  }
+
+  function fire(now) {
+    if (state.gameOver) return;
+    if (state.reloading || state.ammo <= 0) {
+      if (state.ammo <= 0) reload();
+      return;
+    }
+
+    state.ammo -= 1;
+    state.fired += 1;
+    state.flashUntil = now + 70;
+    state.shake = Math.min(8, state.shake + 3.5);
+
+    const pose = gunPose();
+    const spread = rand(-0.018, 0.018);
+    const ca = Math.cos(spread);
+    const sa = Math.sin(spread);
+    const dx = pointer.x - pose.tipX;
+    const dy = pointer.y - pose.tipY;
+    const endX = pose.tipX + (dx * ca - dy * sa);
+    const endY = pose.tipY + (dx * sa + dy * ca);
+
+    tracers.push({ x1: pose.tipX, y1: pose.tipY, x2: endX, y2: endY, life: 110, maxLife: 110 });
+    burst(endX, endY, '#ffd166', 5, 120);
+    tone(rand(150, 190), 0.09, 'sawtooth', 0.035, 55);
+
+    let hitIndex = -1;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      const d = Math.hypot(t.x - pointer.x, t.y - pointer.y);
+      if (d <= t.r && d < bestDist) {
+        bestDist = d;
+        hitIndex = i;
+      }
+    }
+
+    if (hitIndex >= 0) {
+      const t = targets.splice(hitIndex, 1)[0];
+      state.hits += 1;
+      state.score += t.points;
+      state.best = Math.max(state.best, state.score);
+      localStorage.setItem('target-blaster-best', String(state.best));
+      texts.push({ x: t.x, y: t.y - t.r - 8, text: `+${t.points}`, life: 800, maxLife: 800, color: t.color });
+      burst(t.x, t.y, t.color, t.points === 5 ? 26 : 16, 280);
+      burst(t.x, t.y, '#ffffff', 6, 160);
+      tone(t.points === 5 ? 760 : t.points === 3 ? 620 : 520, 0.1, 'triangle', 0.05, t.points === 5 ? 1100 : 760);
+      state.shake = Math.min(10, state.shake + 1.5);
+    } else {
+      state.misses += 1;
+      texts.push({ x: pointer.x, y: pointer.y - 10, text: 'MISS', life: 650, maxLife: 650, color: '#f87171' });
+      burst(endX, endY, '#f87171', 8, 140);
+      tone(140, 0.12, 'square', 0.035, 80);
+      if (state.misses >= state.maxMisses) endGame('misses');
+    }
+
+    if (state.ammo === 0) {
+      setTimeout(reload, 180);
+    }
+  }
+
+  function endGame(reason = 'misses') {
+    if (state.gameOver) return;
+    state.gameOver = true;
+    state.endReason = reason;
+    state.best = Math.max(state.best, state.score);
+    localStorage.setItem('target-blaster-best', String(state.best));
+    state.shake = 12;
+    burst(width / 2, height / 2, reason === 'reloads' ? '#fbbf24' : '#f87171', 42, 380);
+    tone(220, 0.35, 'sawtooth', 0.06, 60);
+    tone(110, 0.5, 'triangle', 0.05, 45);
+  }
+
+  function restart() {
+    state.score = 0;
+    state.ammo = state.magSize;
+    state.reloading = false;
+    state.reloadStart = 0;
+    state.nextSpawn = 0;
+    state.spawned = 0;
+    state.fired = 0;
+    state.hits = 0;
+    state.misses = 0;
+    state.reloads = 0;
+    state.endReason = '';
+    state.gameOver = false;
+    state.flashUntil = 0;
+    state.shake = 0;
+    state.startTime = performance.now();
+    targets.length = 0;
+    particles.length = 0;
+    tracers.length = 0;
+    texts.length = 0;
+    tone(440, 0.1, 'triangle', 0.05, 660);
+  }
+
+  function updateParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.96;
+      p.vy *= 0.96;
+      p.life -= dt * 1000;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    for (let i = tracers.length - 1; i >= 0; i--) {
+      tracers[i].life -= dt * 1000;
+      if (tracers[i].life <= 0) tracers.splice(i, 1);
+    }
+
+    for (let i = texts.length - 1; i >= 0; i--) {
+      const t = texts[i];
+      t.y -= dt * 42;
+      t.life -= dt * 1000;
+      if (t.life <= 0) texts.splice(i, 1);
+    }
+
+    state.shake *= Math.pow(0.001, dt);
+  }
+
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, height);
+    g.addColorStop(0, '#0a1728');
+    g.addColorStop(0.55, '#0d1b2e');
+    g.addColorStop(1, '#060b14');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = 'rgba(148, 197, 255, 0.06)';
+    ctx.lineWidth = 1;
+    const grid = 64;
+    ctx.beginPath();
+    for (let x = (width / 2) % grid; x < width; x += grid) {
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+    }
+    for (let y = (height / 2) % grid; y < height; y += grid) {
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+    }
+    ctx.stroke();
+  }
+
+  function drawTargets(now) {
+    for (const t of targets) {
+      const grow = clamp((now - t.born) / 140, 0, 1);
+      const wobble = 1 + Math.sin(t.pulse) * 0.06;
+      const r = t.r * grow * wobble;
+
+      ctx.save();
+      ctx.translate(t.x, t.y);
+      ctx.globalAlpha = clamp((9000 - (now - t.born)) / 700, 0.25, 1);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.fillStyle = t.color;
+      ctx.globalAlpha *= 0.22;
+      ctx.fill();
+      ctx.globalAlpha = clamp((9000 - (now - t.born)) / 700, 0.25, 1);
+
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = t.color;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.58, 0, TAU);
+      ctx.fillStyle = '#fff7ed';
+      ctx.fill();
+      ctx.strokeStyle = t.color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.28, 0, TAU);
+      ctx.fillStyle = t.color;
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawGun(now) {
+    const pose = gunPose();
+    const reloadingFrac = state.reloading ? clamp((now - state.reloadStart) / state.reloadTime, 0, 1) : 0;
+
+    ctx.save();
+    ctx.translate(pose.x, pose.y);
+    ctx.rotate(pose.angle);
+
+    ctx.fillStyle = '#111827';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.roundRect(-30, -12, 62, 24, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1f2937';
+    ctx.beginPath();
+    ctx.roundRect(24, -7, 42, 14, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.roundRect(-42, 4, 22, 34, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-8, -16, 18, 8);
+
+    if (now < state.flashUntil) {
+      const alpha = (state.flashUntil - now) / 70;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#ffe27a';
+      ctx.beginPath();
+      ctx.moveTo(64, 0);
+      ctx.lineTo(92, -13);
+      ctx.lineTo(84, 0);
+      ctx.lineTo(94, 13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    if (state.reloading) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(8, 0, 24, -Math.PI / 2, -Math.PI / 2 + reloadingFrac * TAU);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawCrosshair() {
+    const overTarget = targets.some(t => Math.hypot(t.x - pointer.x, t.y - pointer.y) <= t.r);
+    const color = overTarget ? '#4ade80' : '#f8fafc';
+
+    ctx.save();
+    ctx.translate(pointer.x, pointer.y);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 13, 0, TAU);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-22, 0);
+    ctx.lineTo(-8, 0);
+    ctx.moveTo(8, 0);
+    ctx.lineTo(22, 0);
+    ctx.moveTo(0, -22);
+    ctx.lineTo(0, -8);
+    ctx.moveTo(0, 8);
+    ctx.lineTo(0, 22);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 2, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawHud() {
+    const pad = 18;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.font = '700 28px system-ui, sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`SCORE ${state.score}`, pad, pad);
+    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.fillText(`BEST ${state.best}`, pad, pad + 34);
+
+    const accuracy = state.fired ? Math.round((state.hits / state.fired) * 100) : 100;
+    ctx.fillText(`ACC ${accuracy}%`, pad, pad + 56);
+    ctx.fillStyle = state.misses > 0 ? '#f87171' : 'rgba(255,255,255,0.62)';
+    ctx.fillText(`MISS ${state.misses}/${state.maxMisses}`, pad, pad + 78);
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.78)';
+    ctx.fillText(`RELOAD ${state.reloads}/${state.maxReloads}`, pad, pad + 100);
+
+    const ammoX = width - pad - state.magSize * 18;
+    const ammoY = pad;
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.fillText('AMMO', ammoX - 8, ammoY + 4);
+
+    for (let i = 0; i < state.magSize; i++) {
+      const x = ammoX + i * 18;
+      ctx.fillStyle = i < state.ammo ? '#38bdf8' : 'rgba(255,255,255,0.16)';
+      ctx.beginPath();
+      ctx.roundRect(x, ammoY + 22, 12, 18, 3);
+      ctx.fill();
+    }
+
+    if (state.reloading) {
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.font = '700 13px system-ui, sans-serif';
+      ctx.fillText('RELOADING', ammoX, ammoY + 52);
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.38)';
+      ctx.font = '600 12px system-ui, sans-serif';
+      ctx.fillText('R / RIGHT-CLICK RELOAD', pad, height - 28);
+      ctx.fillText('CLICK TO FIRE', width - pad - 112, height - 28);
+    }
+    ctx.restore();
+  }
+
+  function drawGameOver(now) {
+    if (!state.gameOver) return;
+
+    const accuracy = state.fired ? Math.round((state.hits / state.fired) * 100) : 100;
+    const panelW = Math.min(430, width - 36);
+    const panelH = Math.min(250, height - 36);
+    const x = width / 2 - panelW / 2;
+    const y = height / 2 - panelH / 2;
+    const isReloadEnd = state.endReason === 'reloads';
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(3, 7, 15, 0.74)';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.strokeStyle = isReloadEnd ? 'rgba(251, 191, 36, 0.9)' : 'rgba(248, 113, 113, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, panelW, panelH, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = isReloadEnd ? '#fbbf24' : '#f87171';
+    ctx.font = '800 42px system-ui, sans-serif';
+    ctx.fillText('GAME OVER', width / 2, y + 46);
+
+    ctx.font = '800 18px system-ui, sans-serif';
+    ctx.fillText(isReloadEnd ? 'AMMO RELOAD LIMIT REACHED' : 'TOO MANY MISSES', width / 2, y + 82);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.font = '700 24px system-ui, sans-serif';
+    ctx.fillText(`SCORE ${state.score}`, width / 2, y + 116);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.fillText(`BEST ${state.best}   ACC ${accuracy}%`, width / 2, y + 150);
+    ctx.fillText(`MISS ${state.misses}/${state.maxMisses}   RELOAD ${state.reloads}/${state.maxReloads}`, width / 2, y + 172);
+
+    if (Math.sin(now / 180) > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      ctx.font = '700 14px system-ui, sans-serif';
+      ctx.fillText('CLICK OR PRESS R TO RESTART', width / 2, y + panelH - 32);
+    }
+    ctx.restore();
+  }
+
+  function drawEffects() {
+    for (const p of particles) {
+      ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    for (const tr of tracers) {
+      ctx.globalAlpha = clamp(tr.life / tr.maxLife, 0, 1) * 0.8;
+      ctx.strokeStyle = '#ffe27a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tr.x1, tr.y1);
+      ctx.lineTo(tr.x2, tr.y2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = 'center';
+    ctx.font = '800 22px system-ui, sans-serif';
+    for (const t of texts) {
+      ctx.globalAlpha = clamp(t.life / t.maxLife, 0, 1);
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.text, t.x, t.y);
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = clamp((now - last) / 1000, 0, 0.05);
+    last = now;
+
+    if (!state.gameOver) {
+      ensureTargets(now);
+      moveTargets(dt);
+    }
+
+    if (!state.gameOver && state.reloading && now - state.reloadStart >= state.reloadTime) {
+      state.reloading = false;
+      state.ammo = state.magSize;
+      state.reloads += 1;
+      tone(360, 0.08, 'triangle', 0.04, 520);
+      if (state.reloads >= state.maxReloads) {
+        endGame('reloads');
+      } else {
+        boostTargets(reloadSpeedStep);
+      }
+    }
+
+    updateParticles(dt);
+
+    ctx.save();
+    if (state.shake > 0.2) {
+      ctx.translate(rand(-state.shake, state.shake), rand(-state.shake, state.shake));
+    }
+    drawBackground();
+    drawTargets(now);
+    drawGun(now);
+    ctx.restore();
+
+    drawEffects();
+    if (!state.gameOver) drawCrosshair();
+    drawHud();
+    drawGameOver(now);
+
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener('resize', resize);
+  window.addEventListener('pointermove', e => {
+    pointer.x = e.clientX;
+    pointer.y = e.clientY;
+  });
+  window.addEventListener('pointerdown', e => {
+    pointer.x = e.clientX;
+    pointer.y = e.clientY;
+    if (state.gameOver) {
+      if (e.button === 0) restart();
+      return;
+    }
+    if (e.button === 2) {
+      reload();
+      return;
+    }
+    if (e.button === 0) fire(performance.now());
+  });
+  window.addEventListener('keydown', e => {
+    if (e.repeat) return;
+    if (state.gameOver) {
+      if (e.code === 'KeyR' || e.code === 'Space') {
+        e.preventDefault();
+        restart();
+      }
+      return;
+    }
+    if (e.code === 'KeyR') reload();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      fire(performance.now());
+    }
+  });
+  window.addEventListener('contextmenu', e => e.preventDefault());
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

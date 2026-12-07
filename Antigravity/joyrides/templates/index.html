@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#008cff" />
+    <link rel="manifest" href="/static/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+    <title>joyrides.com — Flights, Hotels & Holidays</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      .jr-hero { background: linear-gradient(180deg, #07152e 0%, #0d2b57 58%, #13407d 100%); }
+      .jr-btn { background: linear-gradient(93deg, #38bdf8 0%, #0284c7 45%, #1d4ed8 100%); }
+      .jr-btn:hover { filter: brightness(1.06); }
+      .pb-safe { padding-bottom: max(0.65rem, env(safe-area-inset-bottom)); }
+    </style>
+  </head>
+  <body class="bg-[#f2f5f9] text-slate-900 antialiased">
+    <div id="app" class="min-h-screen flex flex-col">
+      <!-- Top Header -->
+      <header class="sticky top-0 z-40 bg-[#07152e]/95 backdrop-blur-md border-b border-white/10">
+        <div class="max-w-5xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+          <button onclick="switchTab('home')" class="flex items-center gap-2 text-left">
+            <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-[#ff6b35] to-[#e11d48] flex items-center justify-center shadow-sm">
+              <span class="text-white font-black text-sm tracking-tighter">JR</span>
+            </div>
+            <div class="leading-none">
+              <div class="text-white font-extrabold text-base tracking-tight">
+                joyrides<span class="text-sky-400 font-semibold">.com</span>
+              </div>
+              <div class="text-[10px] text-amber-300 font-semibold uppercase tracking-wider">
+                Python Travel App
+              </div>
+            </div>
+          </button>
+
+          <!-- Desktop Nav -->
+          <nav id="desktop-nav" class="hidden md:flex items-center gap-1 bg-white/5 p-1 rounded-full border border-white/10"></nav>
+
+          <!-- User Pill -->
+          <button id="user-pill" onclick="openAuthModal()" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold transition"></button>
+        </div>
+      </header>
+
+      <!-- Main View Container -->
+      <main id="main-content" class="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-5 pt-4 pb-24 md:pb-10"></main>
+
+      <!-- Mobile Bottom Nav -->
+      <nav id="mobile-nav" class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.06)]"></nav>
+    </div>
+
+    <!-- Modal Root -->
+    <div id="modal-root" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-[2px]">
+      <div class="w-full sm:max-w-xl max-h-[92vh] bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="flex items-center justify-between px-4 py-3.5 border-b border-slate-100 bg-slate-50 shrink-0">
+          <div class="min-w-0 pr-3">
+            <h3 id="modal-title" class="font-bold text-slate-900 text-base truncate"></h3>
+            <p id="modal-subtitle" class="text-xs text-slate-500 truncate mt-0.5"></p>
+          </div>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-200/80 hover:bg-slate-200 flex items-center justify-center text-slate-700 font-bold text-sm">✕</button>
+        </div>
+        <div id="modal-body" class="overflow-y-auto flex-1 p-4 space-y-4"></div>
+      </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
